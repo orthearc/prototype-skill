@@ -162,7 +162,7 @@ test('a sketch request is one per variant, and proto sketch copies, lists, hands
   assert.equal(read(`${folder}/A.tsx`), source)
 })
 
-test('showing a copied element again keeps it for its copies; a second sketch is refused, not dropped', t => {
+test('showing a copied element again keeps it for its copies; a second sketch is refused, not dropped, but another sketch is its own request', t => {
   let s = M.empty(), id, cid
   ;[s, id] = M.lift(s, knob)
   ;[s, cid] = M.duplicate(s, id)
@@ -182,6 +182,12 @@ test('showing a copied element again keeps it for its copies; a second sketch is
   const ask = { route: 'synth/A', text: 'Sketch', action: 'sketch', sketch: sent }
   receive({ comments: [ask] }, app)
   assert.throws(() => receive({ comments: [ask] }, app), e => e.status === 409 && /already waiting/.test(e.message))
+  // Another sketch of the same variant is its own request; it too waits one at a time.
+  const second = receive({ comments: [{ ...ask, slot: 2 }] }, app)
+  assert.equal(second.batch.comments[0].slot, 2)
+  assert.throws(() => receive({ comments: [{ ...ask, slot: 2 }] }, app), e => e.status === 409 && /already waiting/.test(e.message))
+  assert.throws(() => receive({ comments: [{ ...ask, slot: 0 }] }, app), /slot/)
+  assert.throws(() => receive({ comments: [{ route: 'synth/A', text: 'x', action: 'more', slot: 2 }] }, app), /only a sketch/)
   assert.throws(() => sketchOf({ ...sent, items: [{ ...sent.items[0], el: { ...knob, rect: { x: 0, y: 0, w: 0, h: 10 } } }] }), /s1.*el\.rect/)
 })
 

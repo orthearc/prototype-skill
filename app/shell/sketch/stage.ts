@@ -440,34 +440,27 @@ type Entry = {
   // What it leaves empty (`holes`), and the nodes of the picture left empty for them.
   holes: Element[]; blank: HTMLElement[]
   at: { dx: number; dy: number; fw: number; fh: number; iw: number }
-  // The element as it changes: what changed since the last frame, or that it changed shape (`stale`).
-  watch: MutationObserver; changed: Map<Element, Set<string>>; stale: boolean
 }
-const KEEP_OUT = new Set(['style', 'id', 'inert', 'aria-hidden', 'data-shoot', HIDDEN, 'data-sketch-shot'])
 const strip = (e: Element) => { e.removeAttribute('id'); e.removeAttribute(HIDDEN); e.removeAttribute('data-shoot') }
-const canvasesIn = (e: Element) => e.tagName.toLowerCase() === 'canvas' ? [e as HTMLCanvasElement] : [...e.querySelectorAll('canvas')]
 
 /**
  * Shows a sketch on the design: hides what it lifted or took away and draws its pictures. Pictures
  * are made once per item and element and kept while their element stays the same node; only their
- * box, order and colors change as the user edits. Once the sketch is done (`live`), a picture
- * follows its element as the design runs (a meter, a curve, a readout): what changes in the element
- * changes in the picture the next frame, and its canvases are drawn again every frame. While it is
- * edited, pictures stand still, their animations paused, so dragging stays smooth.
+ * box, order and colors change as the user edits. A picture stands still, its animations paused,
+ * while the sketch is edited and once it is done: following the running design cost every frame.
  */
 export function createStage() {
   const cache = new Map<string, Entry>()
   let hidden = new Set<HTMLElement>()
   // The mount drawn on last: a device view or another state of the variant is another mount.
   let at: HTMLElement | null = null
-  let last: Sketch | null = null, raf = 0, live = false
   const off = (mount: HTMLElement | null) => {
     if (!mount) return
     mount.querySelector(`:scope > [${LAYER}]`)?.remove()
     if (mount.dataset.sketchPosition !== undefined) { mount.style.position = mount.dataset.sketchPosition; delete mount.dataset.sketchPosition }
     mount.ownerDocument.head.querySelector(`style[${SHEET}]`)?.remove()
   }
-  const drop = (c: Entry) => { c.watch.disconnect(); c.pic.remove() }
+  const drop = (c: Entry) => { c.pic.remove() }
   const blankOut = (c: Entry) => {
     for (const b of c.blank) b.style.visibility = ''
     c.blank = []
@@ -476,99 +469,12 @@ export function createStage() {
       if (b) { b.style.visibility = 'hidden'; c.blank.push(b) }
     }
   }
-  const schedule = () => { if (live && !raf && at && cache.size) raf = at.ownerDocument.defaultView!.requestAnimationFrame(tick) }
-  // What changed in an element, in its picture: attributes and text copied, its style read again.
-  const patch = (c: Entry, o: Element, what: Set<string>, restyled: Element[]) => {
-    const root = o === c.node && !inSvg(c.node)
-    for (const pic of c.clone === c.pristine ? [c.pristine] : [c.pristine, c.clone]) {
-      const t = o === c.node ? pic : twin(c.node, pic, o)
-      if (!t || t.tagName !== o.tagName) throw new Error('changed shape')
-      let attrs = false
-      for (const name of what) {
-        if (name === '#all-text') {
-          // Its text set whole (textContent): an element with nothing but text.
-          if (o.childElementCount || t.childElementCount) throw new Error('changed shape')
-          if (t.textContent !== o.textContent) t.textContent = o.textContent
-          continue
-        }
-        if (name === '#text') {
-          const on = o.childNodes, tn = t.childNodes
-          for (let i = 0; i < on.length; i++) if (on[i].nodeType === 3) {
-            if (tn[i]?.nodeType !== 3) throw new Error('changed shape')
-            if (tn[i].nodeValue !== on[i].nodeValue) tn[i].nodeValue = on[i].nodeValue
-          }
-          continue
-        }
-        attrs = true
-        if (KEEP_OUT.has(name)) continue
-        const v = o.getAttribute(name)
-        if (v === null) t.removeAttribute(name); else t.setAttribute(name, v)
-      }
-      if (!attrs) continue
-      // A drawing's attribute (a curve's d, a dot's cx, a fill) is a style of the same name: only
-      // that one is read again (a frame of a moving curve; all of them cost over ten times more).
-      // (Not on a group: what is in it inherits the attribute, a fill or a font size.)
-      const cs = o.namespaceURI === SVG && !o.childElementCount && !what.has('class') && !what.has('style') ? o.ownerDocument.defaultView!.getComputedStyle(o) : null
-      if (cs && [...what].every(n => n[0] === '#' || KEEP_OUT.has(n) || cs.getPropertyValue(n) !== '')) {
-        for (const n of what) if (n[0] !== '#' && !KEEP_OUT.has(n)) (t as HTMLElement).style.setProperty(n, cs.getPropertyValue(n))
-        if (pic === c.pristine) restyled.push(o)
-        continue
-      }
-      // A class or style can change how what is in it looks too.
-      const deep = true
-      const restyle = (a: Element, b: Element, top: boolean) => {
-        ;(b as HTMLElement).style.cssText = styleOf(a, top)
-        if (pic === c.pristine) restyled.push(a)
-        if (deep) for (let i = 0; i < a.children.length; i++) if (b.children[i]) restyle(a.children[i], b.children[i], false)
-      }
-      restyle(o, t, root)
-      if (o.tagName.toLowerCase() === 'input') (t as HTMLInputElement).value = (o as HTMLInputElement).value
-    }
-  }
-  const tick = () => {
-    raf = 0
-    if (!live) return
-    let again = false, rebuild = false
-    for (const c of cache.values()) {
-      if (c.stale) { rebuild = true; continue }
-      if (c.changed.size) {
-        const restyled: Element[] = []
-        try { for (const [o, what] of c.changed) if (c.node.contains(o)) patch(c, o, what, restyled) } catch { c.stale = true; rebuild = true }
-        c.changed.clear()
-        if (c.stale) continue
-        // Recolored again where its style was read again; then what it leaves empty, again.
-        if (c.recolor.length && restyled.length) { for (const o of restyled) c.memo.delete(o); paint(c.clone, c.node, c.pristine, c.recolor, c.id, c.memo) }
-        blankOut(c)
-      }
-      const live = canvasesIn(c.node)
-      if (!live.length) continue
-      again = true
-      const made = canvasesIn(c.pristine), shown = c.clone === c.pristine ? [] : canvasesIn(c.clone)
-      live.forEach((o, i) => {
-        for (const cv of [made[i], shown[i]]) {
-          if (!cv) continue
-          if (cv.width !== o.width || cv.height !== o.height) { cv.width = o.width; cv.height = o.height }
-          const ctx = cv.getContext('2d')
-          try { if (ctx) { ctx.clearRect(0, 0, cv.width, cv.height); ctx.drawImage(o, 0, 0) } } catch { /* no drawable pixels */ }
-          if (cv === shown[i] && c.recolor.length) tint(cv, c.recolor)
-        }
-      })
-    }
-    if (rebuild && at && last) stage.show(at, last, live)
-    if (again) schedule()
-  }
   const stage = {
-    show(mount: HTMLElement, s: Sketch, running = false) {
+    show(mount: HTMLElement, s: Sketch) {
       if (at && at !== mount) off(at)
       at = mount
-      last = s
       const layer = ensure(mount)
-      // Running again (done): each picture is taken again as its element is now, then followed.
-      if (running !== live) {
-        live = running
-        for (const c of cache.values()) if (live) c.stale = true; else { c.watch.disconnect(); c.changed.clear() }
-      }
-      layer.toggleAttribute('data-sketch-still', !live)
+      layer.setAttribute('data-sketch-still', '')
       const nowHidden = new Set<HTMLElement>()
       const keep = new Set<string>()
       // The nodes of the parts put back in each group: the group's copies draw them apart, too.
@@ -584,7 +490,7 @@ export function createStage() {
         keep.add(it.id)
         const colors = JSON.stringify(it.colors ?? [])
         let c = cache.get(it.id)
-        if (!c || c.node !== node || c.stale) {
+        if (!c || c.node !== node) {
           // A picture is taken of the element as it shows, not hidden.
           const was = node.hasAttribute(HIDDEN)
           if (was) node.removeAttribute(HIDDEN)
@@ -620,25 +526,7 @@ export function createStage() {
           const fresh: Entry = {
             id, node, pic, pristine, memo: new Map(), clone: pristine, colors: '', recolor: [], kind: it.kind, wrap, holder, holes: [], blank: [],
             at: { dx: full.left - ink.left, dy: full.top - ink.top, fw: full.width, fh: full.height, iw: ink.width },
-            changed: new Map(), stale: false,
-            watch: new (mount.ownerDocument.defaultView as typeof window).MutationObserver(recs => {
-              for (const r of recs) {
-                // Text set whole is text changed; anything else added or taken away changes its shape.
-                if (r.type === 'childList') {
-                  const text = (n: Node) => n.nodeType === 3
-                  if (![...r.addedNodes].every(text) || ![...r.removedNodes].every(text)) { fresh.stale = true; break }
-                  const el = r.target as Element
-                  fresh.changed.set(el, (fresh.changed.get(el) ?? new Set()).add('#all-text'))
-                  continue
-                }
-                const [el, what] = r.type === 'attributes' ? [r.target as Element, r.attributeName!] : [r.target.parentElement, '#text']
-                if (!el || what === HIDDEN || what === 'data-sketch-shot') continue
-                fresh.changed.set(el, (fresh.changed.get(el) ?? new Set()).add(what))
-              }
-              if (fresh.stale || fresh.changed.size) schedule()
-            }),
           }
-          if (live) fresh.watch.observe(node, { subtree: true, attributes: true, characterData: true, childList: true })
           c = fresh
           cache.set(id, c)
         }
@@ -667,7 +555,6 @@ export function createStage() {
       for (const n of hidden) if (!nowHidden.has(n)) n.removeAttribute(HIDDEN)
       for (const n of nowHidden) n.setAttribute(HIDDEN, '')
       hidden = nowHidden
-      schedule()
     },
     /** Takes all of it off the design: the variant is as it was. */
     clear(mount: HTMLElement | null) {
@@ -675,10 +562,6 @@ export function createStage() {
       hidden = new Set()
       for (const c of cache.values()) drop(c)
       cache.clear()
-      if (raf && at) at.ownerDocument.defaultView!.cancelAnimationFrame(raf)
-      raf = 0
-      live = false
-      last = null
       off(mount)
       if (at !== mount) off(at)
       at = null

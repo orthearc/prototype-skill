@@ -438,9 +438,8 @@ export async function sketchSmoke({ proto, app, local, openPage, evidence }) {
       await run(`document.__prototypeComments.sketch.cancel()`)
     }
 
-    // While the sketch is edited, a picture stands still (dragging stays smooth): the readout and
-    // the dot stop, the spinner pauses. Done, it follows what it was taken of as the design runs: the
-    // readout counts on, the dot moves, text a script writes whole changes in place, the spinner spins.
+    // A picture stands still while the sketch is edited (dragging stays smooth) and once it is done
+    // (following the running design cost every frame): the readout and the dot stop, the spinner pauses.
     {
       await run(`document.__prototypeComments.sketch.start('sketchy', 'A'); await wait(() => document.querySelector('[data-sketch-bar]'))`)
       // Picked by the gap between the drawing and the readout, which is the row's own.
@@ -455,7 +454,7 @@ export async function sketchSmoke({ proto, app, local, openPage, evidence }) {
         return [a[0] !== b[0], a[1] !== b[1], b[2].isConnected && a[2] === b[2], getComputedStyle(p.querySelector('.spin')).animationName, getComputedStyle(p.querySelector('.spin')).animationPlayState]`)
       assert.deepEqual(await watch(), [false, false, true, 'spin', 'paused'], 'while editing, the picture stands still')
       await run(`[...document.querySelectorAll('[data-sketch-bar] button')].find(b => b.textContent === 'Done').click()`)
-      assert.deepEqual(await watch(), [true, true, true, 'spin', 'running'], 'done, the picture runs with the design')
+      assert.deepEqual(await watch(), [false, false, true, 'spin', 'paused'], 'done, the picture still stands still')
       await run(`document.__prototypeComments.sketch.cancel()`)
       await run(`document.__prototypeComments.sketch.start('sketchy', 'A'); await wait(() => document.querySelector('[data-sketch-bar]'))`)
       await page.drag(gap, [gap[0] - 200, gap[1] + 200])
@@ -630,6 +629,41 @@ export async function sketchSmoke({ proto, app, local, openPage, evidence }) {
     await shot('13-colors')
     await run(`document.__prototypeComments.sketch.cancel()`)
 
+    // Several sketches of one variant, to compare: + makes a copy of the one on screen or a blank
+    // one; the numbers flip between them, while editing and once done.
+    {
+      await run(`document.__prototypeComments.sketch.start('sketchy', 'A'); await wait(() => document.querySelector('[data-sketch-bar]'))`)
+      const kb = await boxOf('.knob svg')
+      await page.drag([kb.x + kb.w / 2, kb.y + kb.h / 2], [kb.x + kb.w / 2 + 120, kb.y + kb.h / 2])
+      const slots = () => run(`const s = document.__prototypeComments.sketch.get(); return [s.slot, s.slots.join(), s.h.now.items.length, s.on, s.kept, document.querySelectorAll('[data-sketch-slot]').length]`)
+      assert.deepEqual(await slots(), [1, '1', 1, true, false, 0], 'one sketch: no numbers yet')
+      await run(`document.querySelector('[data-sketch-add]').click(); (await wait(() => document.querySelector('[data-sketch-add-copy]'))).click()`)
+      assert.deepEqual(await slots(), [2, '1,2', 1, true, false, 2], 'a copy of sketch 1 is sketch 2')
+      const k2b = await boxOf('[data-sketch-item="s1"]')
+      await page.drag([k2b.x + k2b.w / 2, k2b.y + k2b.h / 2], [k2b.x + k2b.w / 2, k2b.y + k2b.h / 2 + 100])
+      const yOf = () => run(`const it = document.__prototypeComments.sketch.get().h.now.items[0]; return it ? Math.round(it.to.y - it.el.rect.y) : null`)
+      assert.ok(await yOf() > 50, 'sketch 2 moved on its own')
+      await run(`document.querySelector('[data-sketch-add]').click(); (await wait(() => document.querySelector('[data-sketch-add-blank]'))).click()`)
+      assert.deepEqual(await slots(), [3, '1,2,3', 0, true, false, 3], 'a blank sketch 3')
+      await run(`document.querySelector('[data-sketch-slot="1"]').click(); await wait(() => document.__prototypeComments.sketch.get().h.now.items.length === 1)`)
+      assert.equal(await yOf(), 0, 'sketch 1 is as it was')
+      await run(`[...document.querySelectorAll('[data-sketch-bar] button')].find(b => b.textContent === 'Done').click(); await wait(() => document.querySelector('[data-sketch-kept] [data-sketch-slot="2"]'))`)
+      // Sketch 3 was left empty: it is not kept.
+      assert.deepEqual(await slots(), [1, '1,2', 1, false, true, 2], 'done: the kept sketches can be flipped')
+      await run(`document.querySelector('[data-sketch-kept] [data-sketch-slot="2"]').click(); await wait(() => document.__prototypeComments.sketch.get().slot === 2 && document.__prototypeComments.sketch.get().h.now.items.length === 1)`)
+      assert.deepEqual(await slots(), [2, '1,2', 1, false, true, 2], 'sketch 2 shown as done')
+      assert.ok(await yOf() > 50, 'with its own layout')
+      await shot('5b-two-sketches')
+      // Each is cancelled on its own: sketch 1 is left.
+      await run(`document.querySelector('[data-sketch-edit]').click(); await wait(() => document.querySelector('[data-sketch-bar]'))`)
+      assert.deepEqual((await slots()).slice(0, 4), [2, '1,2', 1, true], 'Edit opens the sketch on screen')
+      await run(`document.__prototypeComments.sketch.cancel()`)
+      assert.equal(await run(`return document.__prototypeComments.sketch.hasDraft('sketchy', 'A')`), true, 'sketch 1 is still kept')
+      await run(`document.__prototypeComments.sketch.start('sketchy', 'A'); await wait(() => document.__prototypeComments.sketch.get().h.now.items.length === 1)`)
+      assert.deepEqual((await slots()).slice(0, 3), [1, '1', 1], 'only sketch 1 is left')
+      await run(`document.__prototypeComments.sketch.cancel()`)
+    }
+
     // Again, and send: one request with the sketch and both pictures.
     await run(`document.__prototypeComments.sketch.start('sketchy', 'A')`)
     const k2 = await boxOf('.knob svg')
@@ -662,10 +696,12 @@ export async function sketchSmoke({ proto, app, local, openPage, evidence }) {
       await wait(() => !comments.sketch.get().on && comments.sketch.pending())
       if (comments.store.get().place?.variant !== 'A') throw new Error('Expected the source variant')
       ;(await wait(() => document.querySelector('[data-bar] [data-decide-btn]'))).click()
-      await wait(() => document.querySelector('[data-request-extra="sketch"][disabled]')?.textContent.includes('Requested'))`)
+      // It shows Requested, and still opens Sketch: another sketch of the variant can be sent.
+      await wait(() => document.querySelector('[data-request-extra="sketch"]:not([disabled])')?.textContent.includes('Requested'))`)
     await shot('8-requested')
     await page.key('Escape')
     await run(`document.__prototypeComments.sketch.start('sketchy', 'A'); await wait(() => document.querySelector('[data-sketch-bar]'))`)
+    assert.equal(await run(`return document.__prototypeComments.sketch.get().slot`), 2, 'sketch 1 waits: a new one is sketch 2')
     // The canvas still pans with the middle button and zooms with Ctrl + wheel while sketching.
     const frameAt = () => run(`const r = document.querySelector('[data-view] iframe').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width)]`)
     const z0 = (await frameAt())[2]
@@ -681,6 +717,20 @@ export async function sketchSmoke({ proto, app, local, openPage, evidence }) {
     const f1 = await frameAt()
     assert.ok(Math.abs(f1[0] - f0[0] + 120) <= 2 && Math.abs(f1[1] - f0[1] + 60) <= 2, `the middle button drags the canvas: ${f0} -> ${f1}`)
     assert.equal(await run(`return document.__prototypeComments.sketch.get().on`), true, 'panning and zooming stay in sketch mode')
+    // Sketch 2 is sent too, as its own request, while sketch 1 waits.
+    {
+      // (Zoomed in above, the top of the design is under the bar: the meter is moved by its foot.)
+      const mb = await boxOf('.meter'), foot = [mb.x + mb.w / 2, mb.y + mb.h - 8]
+      await page.drag(foot, [foot[0] - 150, foot[1] + 60])
+      await run(`(await wait(() => document.querySelector('[data-sketch-build]:not([disabled])'))).click()
+        ;(await wait(() => document.querySelector('[data-sketch-send]'))).click()
+        await wait(() => document.querySelector('[data-sketch] [role=status]'))`)
+      // (The inbox lists what it has not shown yet: sketch 1 was read above.)
+      const second = proto(['inbox'])
+      assert.match(second, /action: sketch/)
+      assert.match(second, /Build a new variant from my sketch 2 of/)
+      assert.match(second, /\(before\.png\)[\s\S]*\(after\.png\)/)
+    }
     assert.match(proto(['sketch', 'sketchy/A', '--request', inbox.match(/^batch (\S+)/m)[1] + '/1']), /s1 <(?:Knob|svg)>/)
     const shots = [join(app, '..', '..', '.proto'), join(app, '..', '.proto'), join(app, '.proto')].filter(existsSync)
       .flatMap(d => readdirSync(d, { recursive: true }).map(f => join(d, String(f)))).filter(f => /sketches.*after\.png$/.test(f))

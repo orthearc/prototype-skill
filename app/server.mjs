@@ -505,11 +505,14 @@ export function receive(data, root = dir, { check = false } = {}) {
       if (c.target !== undefined || c.point !== undefined || c.region !== undefined) throw bad(i, ': polish acts on a whole variant')
       polish = polishChoice(root)
     }
-    let sketch
+    let sketch, slot
     if (c.action === 'sketch') {
       if (c.target !== undefined || c.point !== undefined || c.region !== undefined) throw bad(i, ': a sketch is of a whole variant')
       try { sketch = sketchOf(c.sketch) } catch (error) { throw bad(i, `: ${error.message}`) }
-    } else if (c.sketch !== undefined) throw bad(i, ': only a sketch action carries a sketch')
+      // A variant can have several sketches (1, 2, ...): each is its own request. 1 is left out.
+      if (c.slot !== undefined && !(Number.isInteger(c.slot) && c.slot >= 1 && c.slot <= 99)) throw bad(i, ': a sketch slot is a whole number from 1 to 99')
+      if (c.slot > 1) slot = c.slot
+    } else if (c.sketch !== undefined || c.slot !== undefined) throw bad(i, ': only a sketch action carries a sketch')
     const images = (Array.isArray(c.images) ? c.images : []).map(img => {
       const m = String(img?.dataUrl ?? img).match(/^data:image\/(png|jpeg|webp);base64,(.+)$/)
       if (!m) return null
@@ -523,6 +526,7 @@ export function receive(data, root = dir, { check = false } = {}) {
       ...(c.action ? { action: c.action } : {}),
       ...(polish ? { polishSkill: polish.key, polishLabel: polish.label } : {}),
       ...(sketch ? { sketch } : {}),
+      ...(slot ? { slot } : {}),
       ...(c.action === 'more-variants' ? { count: c.count } : {}),
       ...(c.action === 'pick' && typeof c.note === 'string' && c.note.trim() ? { note: c.note.trim().slice(0, 600) } : {}),
       point: c.point && { x: Math.round(+c.point.x || 0), y: Math.round(+c.point.y || 0) },
@@ -581,14 +585,14 @@ export function receive(data, root = dir, { check = false } = {}) {
   }
   const storage = !list.some(c => c.from) && storageOf(data.storage)
   const publish = () => {
-    // A request is unique per variant and capability until answered or withdrawn.
+    // A request is unique per variant and capability (a sketch: per sketch of it) until answered or withdrawn.
     if (wanted) {
       // One on highlighted words (it has an element) is about those words, so it is never the variant's request again.
       if (!wanted.target) for (const sub of ['new', 'taken']) {
         for (const folder of readdirSyncSafe(join(inbox, sub))) {
           const previous = readJson(join(inbox, sub, folder, 'batch.json'), null)
           // A previous one on highlighted words (including a legacy targeted Unslop) is not this variant's request.
-          if (previous?.comments.some(c => c.route === wanted.route && c.action === wanted.action && !partOf(c) && !c.done && !c.withdrawn)) {
+          if (previous?.comments.some(c => c.route === wanted.route && c.action === wanted.action && (c.slot ?? 1) === (wanted.slot ?? 1) && !partOf(c) && !c.done && !c.withdrawn)) {
             // A sketch carries the user's work: answering with the waiting one would drop it.
             if (wanted.action === 'sketch') throw Object.assign(bad(0, ': a sketch of this variant is already waiting'), { status: 409 })
             return { batch: previous, moved: false }

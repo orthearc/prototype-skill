@@ -108,9 +108,20 @@ into a clean, aligned, pixel-exact variant.
    variant take it off the page the same way. Nothing is sent until **Build from sketch**; **Reset** clears it as one undoable step; **Cancel** discards
    it and leaves. The variant is untouched
    either way. When the variant changed in between, parts whose element no longer matches (by tag
-   and text) are dropped and the toolbar says how many.
+   and text) are dropped and the toolbar says how many. Pictures stand still while editing and
+   after Done: following the running design cost every frame.
+   - **Several sketches of one variant**, to compare layouts: **+** in the toolbar makes a
+     **New blank sketch** or **Duplicate this sketch** (a copy of the one on screen). Once there
+     are two, numbered buttons flip between them, while editing and in the bar Done leaves (with
+     Show original, the variant as it is). Each is its own draft (sketch 1 at the key above,
+     sketch 2 and on at `<key>#<n>`); one left empty is not kept, and Cancel discards only the
+     one on screen. Edit and Continue sketch open the one last open.
 5. **Build from sketch** (enabled once something changed) asks for an optional note, then sends the
-   request. The row in the variant's menu shows **Requested** until the agent answers.
+   sketch on screen as its own request (a sketch after the first says which: `slot` in the
+   request, "my sketch 2 of #1" in its text). Each sketch waits one at a time, so another sketch
+   of the variant can be sent while the first waits; the agent builds each into its own new
+   variant. The row in the variant's menu shows **Requested** until the agent answers, and still
+   opens Sketch (with a new sketch, when the last one sent waits).
 
 Out of v1: rotation, a stretch resize that reflows contents, editing text, drawing new shapes,
 adding components that are not on the page, snapping guides while dragging. See "Later".
@@ -236,9 +247,7 @@ line, how far it moved, its size change, and any copy, hide or recolor.
 ## Later
 
 - **v2:** smart guides and spacing hints while dragging (edges, centers, equal gaps, as in Figma;
-  done: `app/shell/sketch/guides.ts`, Alt turns them off), pictures that keep running as the
-  design does (done: a picture follows its element's changes each frame, and looping animations
-  play), double-click into a drawing's parts (done: `svgPart` in `stage.ts`), a stretch resize for containers, editing
+  done: `app/shell/sketch/guides.ts`, Alt turns them off), double-click into a drawing's parts (done: `svgPart` in `stage.ts`), a stretch resize for containers, editing
   text in place.
 - **v3:** adding parts that are not on the page from the variant's own components (an extra knob
   with a new label), and phone editing.

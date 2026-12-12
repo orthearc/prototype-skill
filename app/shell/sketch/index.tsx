@@ -69,10 +69,16 @@ export type SketchState = {
   asking: boolean
   /** Just sent: the bar says so for a moment. */
   sent: boolean
+  /**
+   * A variant can have several sketches, to compare layouts: the one on screen (`slot`, from 1) and
+   * all of them (`slots`, the one on screen among them even while it is empty).
+   */
+  slot: number
+  slots: number[]
 }
 
 export function createSketch(host: Host, comments: Store, sessionId: string, stopOthers: () => void) {
-  let state: SketchState = { on: false, kept: false, proto: '', variant: '', h: history(), sel: null, lost: 0, sending: false, error: '', asking: false, sent: false }
+  let state: SketchState = { on: false, kept: false, proto: '', variant: '', h: history(), sel: null, lost: 0, sending: false, error: '', asking: false, sent: false, slot: 1, slots: [1] }
   const listeners = new Set<() => void>()
   const stage = createStage()
   const set = (patch: Partial<SketchState>) => { state = { ...state, ...patch }; listeners.forEach(l => l()) }
@@ -81,9 +87,26 @@ export function createSketch(host: Host, comments: Store, sessionId: string, sto
     const m = host.mount()
     return m && m.dataset.route === route() ? m : m?.querySelector<HTMLElement>(`[data-mount][data-route="${route()}"]`) ?? (m && !m.dataset.route ? m : null)
   }
+  // Sketch 1 is kept where a variant's one sketch always was; sketch 2 and on next to it.
+  const slotKey = (r: string, n: number) => n === 1 ? draftKey(sessionId, r) : `${draftKey(sessionId, r)}#${n}`
+  /** The sketches of a variant kept in this browser, by number. */
+  const storedSlots = (r: string): number[] => {
+    const base = draftKey(sessionId, r), found: number[] = []
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        const n = k === base ? 1 : k?.startsWith(`${base}#`) ? Number(k.slice(base.length + 1)) : NaN
+        if (Number.isInteger(n) && n >= 1 && readDraft(localStorage.getItem(k!))) found.push(n)
+      }
+    } catch { /* storage unavailable */ }
+    return found.sort((a, b) => a - b)
+  }
+  const waiting = (r: string, n: number) => !!comments.get().inbox?.batches.some(b => b.comments.some(c => c.route === r && c.action === 'sketch' && (c.slot ?? 1) === n && !c.done && !c.withdrawn))
+  // The sketch last open on each variant, opened again by Edit and Continue sketch.
+  const lastSlot = new Map<string, number>()
   const save = () => {
     try {
-      const key = draftKey(sessionId, route())
+      const key = slotKey(route(), state.slot)
       const size = stageSize(mount())
       if (!state.h.now.items.length) localStorage.removeItem(key)
       else if (size) localStorage.setItem(key, JSON.stringify({ ...state.h.now, stage: size }))
@@ -94,8 +117,7 @@ export function createSketch(host: Host, comments: Store, sessionId: string, sto
   let picking: { base: History; lifted: History['now']; id: string } | null = null
   // The last color the picker sent, drawn at the next frame (`recolorFlush`).
   let tinting: [string, string] | null = null, tintFrame = 0
-  // Pictures run with the design only once the sketch is done: while it is edited they stand still.
-  const draw = () => { const m = mount(); if (m && (state.on || state.kept)) stage.show(m, state.h.now, state.kept && !state.on) }
+  const draw = () => { const m = mount(); if (m && (state.on || state.kept)) stage.show(m, state.h.now) }
   /** One edit, as one step of undo. */
   const apply = (h: History, sel?: Sel) => {
     if (locked()) return
@@ -111,14 +133,22 @@ export function createSketch(host: Host, comments: Store, sessionId: string, sto
     stage,
     mount,
     draw,
-    /** Opens sketch mode on a variant (the one on screen), with its draft if there is one. */
-    start(proto: string, variant: string) {
+    /**
+     * Opens sketch mode on a variant (the one on screen), with its draft if there is one: the sketch
+     * last open on it, or `slot`. `view` shows it as Done leaves it, not edited.
+     */
+    start(proto: string, variant: string, { slot, view = false }: { slot?: number; view?: boolean } = {}) {
       if (state.sending) return
       stopOthers()
       if (state.on || state.kept) api.stop()
-      set({ on: true, kept: false, proto, variant, sel: null, error: '', asking: false, sent: false, lost: 0, h: history() })
+      const r = `${proto}/${variant}`, stored = storedSlots(r), last = lastSlot.get(r)
+      let n = slot ?? (last && stored.includes(last) ? last : stored[0] ?? 1)
+      // With none kept, a new one: not one already sent and waiting (its draft went with it).
+      if (slot === undefined && !stored.length) while (waiting(r, n)) n++
+      lastSlot.set(r, n)
+      set({ on: !view, kept: view, proto, variant, sel: null, error: '', asking: false, sent: false, lost: 0, h: history(), slot: n, slots: [...new Set([...stored, n])].sort((a, b) => a - b) })
       let draft: ReturnType<typeof readDraft> = null
-      try { draft = readDraft(localStorage.getItem(draftKey(sessionId, `${proto}/${variant}`))) } catch { /* none */ }
+      try { draft = readDraft(localStorage.getItem(slotKey(r, n))) } catch { /* none */ }
       draw()
       if (!draft) return
       // The variant may still be loading (opened from another variant's menu): wait for its elements
@@ -126,7 +156,7 @@ export function createSketch(host: Host, comments: Store, sessionId: string, sto
       const was = ++opening, d = draft
       let tries = 0
       const attempt = () => {
-        if (!state.on || opening !== was || state.h.past.length || state.h.now.items.length) return
+        if (!(state.on || state.kept) || opening !== was || state.h.past.length || state.h.now.items.length) return
         const m = mount(), size = stageSize(m)
         const result = m && size ? restore(d, size, el => {
           const node = findEl(m, el)
@@ -154,10 +184,26 @@ export function createSketch(host: Host, comments: Store, sessionId: string, sto
       set({ on: false, kept: true, sel: null, asking: false, error: '' })
       draw()
     },
+    /** Shows another sketch of the variant, edited or as Done left it, as the one on screen is. */
+    open(slot: number) {
+      if ((!state.on && !state.kept) || locked() || slot === state.slot) return
+      api.recolorEnd()
+      api.start(state.proto, state.variant, { slot, view: state.kept })
+    },
+    /** A new sketch of the variant, blank or a copy of the one on screen, opened to edit. */
+    add(copy: boolean) {
+      if (!state.on || locked()) return
+      api.recolorEnd()
+      const n = Math.max(...state.slots, ...storedSlots(route())) + 1
+      lastSlot.set(route(), n)
+      set({ slot: n, slots: [...state.slots, n], h: history(copy ? state.h.now : undefined), sel: null, lost: 0, asking: false, error: '' })
+      save()
+      draw()
+    },
     /** Whether a variant has a sketch kept from before (Decide says Continue sketch). */
     hasDraft(proto: string, variant: string): boolean {
-      if (state.proto === proto && state.variant === variant && (state.on || state.kept)) return !!state.h.now.items.length
-      try { return !!readDraft(localStorage.getItem(draftKey(sessionId, `${proto}/${variant}`))) } catch { return false }
+      if (state.proto === proto && state.variant === variant && (state.on || state.kept) && state.h.now.items.length) return true
+      return storedSlots(`${proto}/${variant}`).length > 0
     },
     /** Leaves sketch mode and forgets the draft: the variant shows as it is. */
     cancel() {
@@ -370,7 +416,8 @@ export function createSketch(host: Host, comments: Store, sessionId: string, sto
       const m = mount(), size = stageSize(m)
       if (!m || !size || locked() || !state.on || !changed(state.h.now)) return
       api.recolorEnd()
-      const requestRoute = route(), key = draftKey(sessionId, requestRoute), v = variantRef(null, state.variant)
+      const requestRoute = route(), slot = state.slot, key = slotKey(requestRoute, slot), v = variantRef(null, state.variant)
+      const which = slot > 1 ? `sketch ${slot}` : 'sketch'
       const sketch = payload(state.h.now, size)
       const words = note.trim()
       const active = () => state.on && route() === requestRoute && mount() === m
@@ -387,8 +434,8 @@ export function createSketch(host: Host, comments: Store, sessionId: string, sto
           theme: dark ? 'dark' : 'light',
           viewport,
           comments: [{
-            route: requestRoute, action: 'sketch',
-            text: words ? `Build a new variant from my sketch of ${v}: ${words}` : `Build a new variant from my sketch of ${v}`,
+            route: requestRoute, action: 'sketch', ...(slot > 1 ? { slot } : {}),
+            text: words ? `Build a new variant from my ${which} of ${v}: ${words}` : `Build a new variant from my ${which} of ${v}`,
             sketch,
             images: [before && { dataUrl: before, name: 'before.png' }, after && { dataUrl: after, name: 'after.png' }].filter(Boolean) as { dataUrl: string; name: string }[],
           }],
@@ -404,8 +451,8 @@ export function createSketch(host: Host, comments: Store, sessionId: string, sto
       }
     },
     listening: () => !!comments.get().inbox?.listening,
-    /** Whether a sketch of this variant waits with the agent (one at a time, like the other requests). */
-    pending: () => !!comments.get().inbox?.batches.some(b => b.comments.some(c => c.route === route() && c.action === 'sketch' && !c.done && !c.withdrawn)),
+    /** Whether the sketch on screen waits with the agent (each sketch one at a time, like the other requests). */
+    pending: () => waiting(route(), state.slot),
   }
   return api
 }
@@ -571,7 +618,8 @@ export function SketchLayer({ api, host }: { api: SketchApi; host: Host }) {
 
   if (s.kept) return (
     <div data-sketch-kept role="status" className="pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-black/10 bg-white p-1 text-zinc-900 shadow-lg shadow-black/10 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-100">
-      <span className="flex items-center gap-1.5 px-2 text-[13px] font-semibold"><Icon name="sketch" className="size-4" />{t('Your sketch')}</span>
+      <span className="flex items-center gap-1.5 px-2 text-[13px] font-semibold"><Icon name="sketch" className="size-4" />{s.slots.length > 1 ? t('Sketch') : t('Your sketch')}</span>
+      <Slots api={api} s={s} edit={false} />
       <button data-sketch-edit className="h-8 rounded-lg px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-900/5 dark:text-zinc-300 dark:hover:bg-white/10" onClick={() => api.start(s.proto, s.variant)}>{t('Edit sketch')}</button>
       <button data-sketch-original className="h-8 rounded-lg px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-900/5 dark:text-zinc-300 dark:hover:bg-white/10" onClick={() => api.stop()} title={t('Show the variant as it is; the sketch is kept for next time')}>{t('Show original')}</button>
     </div>
@@ -1012,6 +1060,30 @@ const SEP = <span className="mx-0.5 h-5 w-px shrink-0 bg-black/10 dark:bg-white/
 /** How many colors show in the bar before the rest go under "+n". */
 const FEW = 6
 
+/**
+ * The sketches of the variant, to flip between and compare (with Show original, the variant as it
+ * is), and, while editing, + for another: blank, or a copy of the one on screen.
+ */
+function Slots({ api, s, edit }: { api: SketchApi; s: SketchState; edit: boolean }) {
+  const [menu, setMenu] = useState(false)
+  useEffect(() => setMenu(false), [s.slot])
+  if (!edit && s.slots.length < 2) return null
+  const item = 'flex h-8 w-full items-center rounded-lg px-2 text-start text-xs font-medium hover:bg-zinc-900/5 dark:hover:bg-white/10'
+  return (
+    <span data-sketch-slots className="relative flex items-center gap-0.5">
+      {s.slots.length > 1 && s.slots.map(n => <button key={n} data-sketch-slot={n} aria-pressed={n === s.slot} onClick={() => api.open(n)}
+        aria-label={t('Sketch {n}', { n })} title={t('Sketch {n}', { n })}
+        className={`h-7 min-w-7 shrink-0 rounded-md px-1.5 text-xs font-semibold tabular-nums ${n === s.slot ? 'bg-zinc-900/[.08] text-zinc-900 dark:bg-white/15 dark:text-white' : 'text-zinc-500 hover:bg-zinc-900/5 dark:text-zinc-400 dark:hover:bg-white/10'}`}>{n}</button>)}
+      {edit && <button data-sketch-add className={BTN} onClick={() => setMenu(!menu)} aria-expanded={menu} aria-haspopup="menu"
+        aria-label={t('Another sketch')} title={t('Another sketch of this variant, to compare layouts')}><Icon name="plus" /></button>}
+      {menu && <span role="menu" className="absolute left-0 top-[calc(100%+10px)] z-10 w-max min-w-44 rounded-xl border border-black/10 bg-white p-1 shadow-lg dark:border-white/10 dark:bg-zinc-900">
+        <button role="menuitem" data-sketch-add-blank className={item} onClick={() => api.add(false)}>{t('New blank sketch')}</button>
+        <button role="menuitem" data-sketch-add-copy className={item} onClick={() => api.add(true)}>{t('Duplicate this sketch')}</button>
+      </span>}
+    </span>
+  )
+}
+
 function Bar({ api, s, agent }: { api: SketchApi; s: SketchState; agent: string }) {
   const note = useRef<HTMLTextAreaElement>(null)
   const pick = useRef<HTMLInputElement>(null)
@@ -1055,6 +1127,7 @@ function Bar({ api, s, agent }: { api: SketchApi; s: SketchState; agent: string 
     <fieldset disabled={s.sending} aria-busy={s.sending} data-sketch-bar onPointerDown={stop} onPointerMove={stop} className="absolute left-1/2 top-3 m-0 min-w-0 w-max p-0 max-w-[calc(100%-24px)] -translate-x-1/2 rounded-xl border border-black/10 bg-white text-zinc-900 shadow-lg shadow-black/10 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-100">
       <div className="flex items-center gap-0.5 p-1">
         <span className="flex items-center gap-1.5 px-2 text-[13px] font-semibold"><Icon name="sketch" className="size-4" />{t('Sketch')}</span>
+        <Slots api={api} s={s} edit />
         {SEP}
         <button className={BTN} onClick={() => api.undo()} disabled={!s.h.past.length} aria-label={t('Undo')} title={t('Undo')}><Icon name="undo" /></button>
         <button className={BTN} onClick={() => api.redo()} disabled={!s.h.future.length} aria-label={t('Redo')} title={t('Redo')}><span className="-scale-x-100"><Icon name="undo" /></span></button>
@@ -1083,7 +1156,7 @@ function Bar({ api, s, agent }: { api: SketchApi; s: SketchState; agent: string 
         <button className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-900/5 dark:text-zinc-300 dark:hover:bg-white/10" onClick={() => api.cancel()}>{t('Cancel')}</button>
         <button className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-900/5 dark:text-zinc-300 dark:hover:bg-white/10" onClick={() => api.done()} title={t('Stop editing; the sketch stays on the variant until you send it, edit it or show the original')}>{t('Done')}</button>
         <button data-sketch-build className={`ms-1 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold disabled:opacity-40 ${PRIMARY}`} onClick={() => api.ask(!s.asking)} disabled={!any || pending || s.sending}
-          title={pending ? t('A sketch of this variant is already waiting. Delete it in Comments to send another.') : undefined}>
+          title={pending ? t('This sketch is already waiting. Delete it in Comments to send it again, or add another sketch with +.') : undefined}>
           <Icon name="send" className="size-3.5" />{pending ? t('Requested') : t('Build from sketch')}
         </button>
       </div>
