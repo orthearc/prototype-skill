@@ -304,7 +304,7 @@ export function inboxStatus() {
     const b = readJson(join(inbox, where, id, 'batch.json'), null)
     return b && {
       id, at: b.at, state: b.done ? 'done' : where === 'new' ? 'sent' : b.takenBy?.pid && !alive(b.takenBy.pid) ? 'lost' : 'seen', reply: b.reply ?? null,
-      comments: b.comments.map(c => ({ n: c.n, route: c.route, action: c.action, done: !!c.done, ...(c.withdrawn ? { withdrawn: true } : {}), ...(c.action && partOf(c) ? { scoped: true } : {}), ...(c.polishLabel ? { polishLabel: c.polishLabel } : {}), reply: c.reply ?? null })),
+      comments: b.comments.map(c => ({ n: c.n, route: c.route, action: c.action, done: !!c.done, ...(c.withdrawn ? { withdrawn: true } : {}), ...(c.action && partOf(c) ? { scoped: true } : {}), ...(c.polishLabel ? { polishLabel: c.polishLabel } : {}), ...(c.slot ? { slot: c.slot } : {}), reply: c.reply ?? null })),
     }
   }).filter(Boolean).sort((a, b) => a.at < b.at ? 1 : -1)
   return { polish: polishChoice(dir), intake: intakeView(), new: list('new').length, listening: listenerSids(dir).some(sid => listenerStatus(dir, sid).listening) || !!waiter && alive(waiter.pid), agent: agent?.pid ? (alive(agent.pid) ? 'alive' : 'gone') : null, batches: batches.filter((b, i) => i < 20 || b.comments.some(c => LASTING.has(c.action) && !c.done && !c.withdrawn)) }

@@ -3,7 +3,7 @@
 // back, cancel to the variant exactly as it was, and send: the request carries the sketch and both
 // pictures. Run alone with `node .github/smoke.mjs --sketch-only`.
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const DESIGN = `import { useEffect, useRef, useState } from 'react'
@@ -718,6 +718,7 @@ export async function sketchSmoke({ proto, app, local, openPage, evidence }) {
     assert.ok(Math.abs(f1[0] - f0[0] + 120) <= 2 && Math.abs(f1[1] - f0[1] + 60) <= 2, `the middle button drags the canvas: ${f0} -> ${f1}`)
     assert.equal(await run(`return document.__prototypeComments.sketch.get().on`), true, 'panning and zooming stay in sketch mode')
     // Sketch 2 is sent too, as its own request, while sketch 1 waits.
+    let sketch2 = ''
     {
       // (Zoomed in above, the top of the design is under the bar: the meter is moved by its foot.)
       const mb = await boxOf('.meter'), foot = [mb.x + mb.w / 2, mb.y + mb.h - 8]
@@ -730,10 +731,30 @@ export async function sketchSmoke({ proto, app, local, openPage, evidence }) {
       assert.match(second, /action: sketch/)
       assert.match(second, /Build a new variant from my sketch 2 of/)
       assert.match(second, /\(before\.png\)[\s\S]*\(after\.png\)/)
+      // The page knows which sketches wait: opened again, Sketch starts sketch 3, and + skips past
+      // a waiting one.
+      await run(`const k = document.__prototypeComments.sketch
+        await wait(() => !k.get().on)
+        await wait(() => document.__prototypeComments.store.get().inbox?.batches.some(b => b.comments.some(c => c.slot === 2)))
+        k.start('sketchy', 'A'); await wait(() => document.querySelector('[data-sketch-bar]'))`)
+      assert.equal(await run(`return document.__prototypeComments.sketch.get().slot`), 3, 'sketches 1 and 2 wait: a new one is sketch 3')
+      await run(`const k = document.__prototypeComments.sketch; k.cancel(); k.start('sketchy', 'A', { slot: 1 }); await wait(() => document.querySelector('[data-sketch-add]'))
+        document.querySelector('[data-sketch-add]').click(); (await wait(() => document.querySelector('[data-sketch-add-blank]'))).click()`)
+      assert.deepEqual(await run(`const s = document.__prototypeComments.sketch.get(); return [s.slot, s.slots.join()]`), [3, '1,3'], '+ skips sketch 2, which waits')
+      await run(`document.__prototypeComments.sketch.cancel()`)
+      sketch2 = second.match(/^batch (\S+)/m)[1]
     }
-    assert.match(proto(['sketch', 'sketchy/A', '--request', inbox.match(/^batch (\S+)/m)[1] + '/1']), /s1 <(?:Knob|svg)>/)
-    const shots = [join(app, '..', '..', '.proto'), join(app, '..', '.proto'), join(app, '.proto')].filter(existsSync)
-      .flatMap(d => readdirSync(d, { recursive: true }).map(f => join(d, String(f)))).filter(f => /sketches.*after\.png$/.test(f))
+    const made1 = proto(['sketch', 'sketchy/A', '--request', inbox.match(/^batch (\S+)/m)[1] + '/1'])
+    assert.match(made1, /s1 <(?:Knob|svg)>/)
+    // Sketch 2 is handed over on its own: another copy, with its own sketch (the meter moved).
+    const made2 = proto(['sketch', 'sketchy/A', '--request', sketch2 + '/1'])
+    const copyOf = out => out.match(/^copy (\S+):/m)?.[1]
+    assert.ok(copyOf(made1) && copyOf(made2) && copyOf(made1) !== copyOf(made2), `each sketch gets its own copy: ${copyOf(made1)}, ${copyOf(made2)}`)
+    const sketch2Json = JSON.parse(readFileSync(join(made2.match(/^sketch (.+)$/m)[1].trim(), 'sketch.json'), 'utf8'))
+    assert.deepEqual(sketch2Json.items.map(i => i.el.tag), ['canvas'], 'sketch 2 carries its own items')
+    assert.match(sketch2Json.note, /my sketch 2 of/)
+    // Sketch 1's pictures, where proto sketch wrote them.
+    const shots = [join(made1.match(/^sketch (.+)$/m)[1].trim(), 'after.png')].filter(existsSync)
     assert.ok(shots.length, 'after.png is written')
     const greens = await run(`const img = new Image(); img.src = 'data:image/png;base64,${readFileSync(shots.at(-1)).toString('base64')}'; await img.decode()
       const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const x = c.getContext('2d'); x.drawImage(img, 0, 0)

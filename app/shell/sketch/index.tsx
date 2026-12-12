@@ -194,7 +194,9 @@ export function createSketch(host: Host, comments: Store, sessionId: string, sto
     add(copy: boolean) {
       if (!state.on || locked()) return
       api.recolorEnd()
-      const n = Math.max(...state.slots, ...storedSlots(route())) + 1
+      // Past every sketch there is, and every one sent and waiting (its draft went with it).
+      let n = Math.max(...state.slots, ...storedSlots(route())) + 1
+      while (waiting(route(), n)) n++
       lastSlot.set(route(), n)
       set({ slot: n, slots: [...state.slots, n], h: history(copy ? state.h.now : undefined), sel: null, lost: 0, asking: false, error: '' })
       save()

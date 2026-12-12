@@ -5,6 +5,10 @@ the page's Sketch mode (moved, resized, duplicated, hid or recolored them) and a
 variant built from that arrangement. The sketch is the user's intent. Your job is precision, not
 a new design.
 
+The user can keep several sketches of one variant to compare layouts and send each one ("my
+sketch 2 of #1"). Each is its own request: build each into its own new variant, with its own
+`proto sketch --request`, and never merge two sketches into one variant.
+
 1. **Take the request and copy.** Run `proto inbox --ask` and `proto sketch <route> --request
    <batch>/<n>` with the actual IDs. The CLI makes the copy (or reuses it on a retry), prints its
    link, and writes `sketch.json`, `before.png` and `after.png` beside it under
