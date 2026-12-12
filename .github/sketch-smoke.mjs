@@ -524,11 +524,13 @@ export async function sketchSmoke({ proto, app, local, openPage, evidence }) {
       // A box dragged inside a drawing (Shift: it starts on the design) picks the parts it holds, and
       // they move together.
       await restart()
+      // The whole window selected first: a Shift box inside it still picks the parts, in place of it.
+      await run(`const k = document.__prototypeComments.sketch, m = document.__prototypeComments.mount(), r = m.firstElementChild.getBoundingClientRect(); k.select({ el: { selector: ':scope > div:nth-child(1)', tag: 'div', text: '', rect: { x: 0, y: 0, w: Math.round(r.width), h: Math.round(r.height) } } }); await wait(() => document.querySelector('[data-sketch-name]'))`)
       const k = pl.w / 160, from = [pl.x + 4 * k, pl.y + 2 * k], to = [pl.x + pl.w - 2 * k, pl.y + 50 * k]
       await page.mouse('mousePressed', ...from, { clickCount: 1, buttons: 1, modifiers: 8 })
       for (let i = 1; i <= 6; i++) await page.mouse('mouseMoved', from[0] + (to[0] - from[0]) * i / 6, from[1] + (to[1] - from[1]) * i / 6, { buttons: 1, modifiers: 8 })
       await page.mouse('mouseReleased', ...to, { clickCount: 1, modifiers: 8 })
-      assert.equal(await run(`const s = document.__prototypeComments.sketch.get().sel; return s && 'els' in s ? s.els.map(e => e.tag).sort().join() : JSON.stringify(s)`), 'circle,g,rect', 'the box picked the dot, the flag and the tab under it (not the unseen hit area)')
+      assert.equal(await run(`const s = document.__prototypeComments.sketch.get().sel; return s && 'els' in s ? s.els.map(e => e.tag).sort().join() : JSON.stringify(s)`), 'circle,g,rect', 'the box picked the dot, the flag and the tab under it (not the unseen hit area), in place of the window selected before')
       const fl2 = await boxOf('.scope .flag')
       await page.drag(mid(fl2), [mid(fl2)[0], mid(fl2)[1] + 120])
       assert.equal(await run(`return document.__prototypeComments.sketch.get().h.now.items.map(i => i.el.tag + ':' + (i.to.y - i.el.rect.y > 50)).sort().join()`), 'circle:true,g:true,rect:true', 'they moved together')

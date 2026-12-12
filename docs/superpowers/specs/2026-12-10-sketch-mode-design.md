@@ -79,7 +79,8 @@ into a clean, aligned, pixel-exact variant.
      then a label group in it, then one label), and in a part already put back in its group once
      that part is selected.
    - **Several at once:** drag a box on the page around the design (or Shift+drag from
-     anywhere) to select what is wholly inside it: the outermost elements and pictures in the box,
+     anywhere, even on a selected element) to select what is wholly inside it, in place of
+     what was selected: the outermost elements and pictures in the box,
      never an element together with one of its own parts. A row that only lays out components
      (it draws nothing and holds other components) is not picked itself: its components are, so a
      box around three knobs selects the three knobs. A box inside a drawing picks the parts of it

@@ -483,7 +483,7 @@ export function SketchLayer({ api, host }: { api: SketchApi; host: Host }) {
   const drag = useRef<{
     id: string | null; el: El | null; inside?: Item | null; start: { x: number; y: number }; from: Box | null; base: History; handle: Handle | null; moved: boolean; k: number
     /** Dragging a box to select (`add`: to what is selected; `toggle`: what a Shift+click with no drag adds or takes out). */
-    box?: { add: boolean; toggle: One | null; was: One[] }
+    box?: { toggle: One | null; was: One[] }
     lifted?: Sketch
     /** Dragging a selection of several: `pick` is what a click with no drag selects alone. */
     many?: { pick: One[]; lifted: Sketch | null; ids: string[] }
@@ -770,12 +770,13 @@ export function SketchLayer({ api, host }: { api: SketchApi; host: Host }) {
     }
     const hit = under(e.clientX, e.clientY)
     const start = { x: e.clientX, y: e.clientY }
-    // Shift: a box dragged from anywhere adds what it holds; a Shift+click adds or takes out one part.
-    // On the page around the design, a box dragged selects what it holds instead.
+    // Shift: a box dragged from anywhere selects what it holds, in place of what was selected (even
+    // on a selected element); a Shift+click adds or takes out one part. On the page around the
+    // design, a box dragged does the same.
     if (e.shiftKey || !hit) {
       if (!e.shiftKey) api.select(null)
       const was = api.get().sel
-      drag.current = { id: null, el: null, start, from: null, base: s.h, handle: null, moved: false, k, box: { add: e.shiftKey, toggle: hit ? memberAt(hit, was, e.clientX, e.clientY) ?? oneOf(hit) : null, was: membersOf(was) } }
+      drag.current = { id: null, el: null, start, from: null, base: s.h, handle: null, moved: false, k, box: { toggle: hit ? memberAt(hit, was, e.clientX, e.clientY) ?? oneOf(hit) : null, was: membersOf(was) } }
       return
     }
     // On one of several selected, a drag moves them all; a click with no drag selects it alone.
@@ -845,6 +846,8 @@ export function SketchLayer({ api, host }: { api: SketchApi; host: Host }) {
     const dx = (e.clientX - d.start.x) / d.k, dy = (e.clientY - d.start.y) / d.k
     if (!d.moved && Math.hypot(e.clientX - d.start.x, e.clientY - d.start.y) < 3) return
     if (d.box) {
+      // The box replaces what was selected: the old selection goes as soon as it starts.
+      if (!d.moved) api.select(null)
       d.moved = true
       setHover(null)
       setBand(local({ x: Math.min(d.start.x, e.clientX), y: Math.min(d.start.y, e.clientY), w: Math.abs(e.clientX - d.start.x), h: Math.abs(e.clientY - d.start.y) }))
@@ -942,7 +945,7 @@ export function SketchLayer({ api, host }: { api: SketchApi; host: Host }) {
       setBand(null)
       if (d.moved) {
         const r = { x: Math.min(d.start.x, e.clientX), y: Math.min(d.start.y, e.clientY), w: Math.abs(e.clientX - d.start.x), h: Math.abs(e.clientY - d.start.y) }
-        pickAll([...(d.box.add ? d.box.was : []), ...inBox(r)])
+        pickAll(inBox(r))
       } else if (d.box.toggle) {
         const ks = new Set(widen([d.box.toggle]).map(keyOf)), was = d.box.was
         pickAll(was.some(o => ks.has(keyOf(o))) ? was.filter(o => !ks.has(keyOf(o))) : [...was, d.box.toggle])
